@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-export JUDGE_MODEL="Qwen/Qwen3-VL-235B-A22B-Instruct"
+export JUDGE_MODEL="${JUDGE_MODEL:-Qwen/Qwen3-VL-235B-A22B-Instruct}"
 
 JUDGE_PORT="${JUDGE_PORT:-8080}"
 JUDGE_TP="${JUDGE_TP:-8}"
@@ -11,6 +11,7 @@ JUDGE_GPU_UTIL="${JUDGE_GPU_UTIL:-0.95}"
 JUDGE_DTYPE="${JUDGE_DTYPE:-float16}"
 JUDGE_SERVED_MODEL="${JUDGE_SERVED_MODEL:-JUDGE}"
 JUDGE_WAIT_SECONDS="${JUDGE_WAIT_SECONDS:-3600}"
+JUDGE_MAX_MODEL_LEN="${JUDGE_MAX_MODEL_LEN:-4096}"
 
 JUDGE_LOG="${JUDGE_LOG:-${ROOT}/judge_server.log}"
 
@@ -25,10 +26,12 @@ python3 -m vllm.entrypoints.openai.api_server \
     --tensor-parallel-size "$JUDGE_TP" \
     --gpu-memory-utilization "$JUDGE_GPU_UTIL" \
     --dtype "$JUDGE_DTYPE" \
+    --max-model-len "$JUDGE_MAX_MODEL_LEN" \
     >"$JUDGE_LOG" 2>&1 &
 
 JUDGE_PID=$!
 echo "[judge] PID $JUDGE_PID, logging to $JUDGE_LOG"
+trap 'kill "$JUDGE_PID" >/dev/null 2>&1 || true' EXIT
 
 # Wait for Judge Server to Start
 for elapsed in $(seq 1 "$JUDGE_WAIT_SECONDS"); do
