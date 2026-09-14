@@ -18,20 +18,24 @@ fi
 # Environment
 # ----------------------------
 source "${ROOT}/env_eval.sh"
+cd "$ROOT"
 
 NUM_GPUS="${NUM_GPUS:-8}"
 
 # ----------------------------
 # Dataset configuration
 # ----------------------------
-DATASETS="${DATASETS:-vstar,wemath}"
+DATASETS="${DATASETS:-vstar,wemath,art_style,spatial_relation,visual_similarity,counting,visual_correspondence}"
 
 # Mapping of dataset identifiers to their local file paths
 declare -A DATASET_PATHS=(
-  [vstar]="/path/to/vstar"
-  [wemath]="/path/to/wemath"
-  [art_style]="/path/to/art_style"
-  [iq_test]="/path/to/iq_test"
+  [vstar]="${ROOT}/data/eval/vstar.parquet"
+  [wemath]="${ROOT}/data/eval/wemath.parquet"
+  [art_style]="${ROOT}/data/eval/art_style.parquet"
+  [spatial_relation]="${ROOT}/data/eval/spatial_relation.parquet"
+  [visual_similarity]="${ROOT}/data/eval/visual_similarity.parquet"
+  [counting]="${ROOT}/data/eval/counting.parquet"
+  [visual_correspondence]="${ROOT}/data/eval/visual_correspondence.parquet"
 )
 
 # ----------------------------
