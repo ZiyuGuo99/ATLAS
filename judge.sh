@@ -6,6 +6,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export JUDGE_MODEL="${JUDGE_MODEL:-Qwen/Qwen3-VL-235B-A22B-Instruct}"
 
 JUDGE_PORT="${JUDGE_PORT:-8080}"
+export JUDGE_API_URL="${JUDGE_API_URL:-http://127.0.0.1:${JUDGE_PORT}/v1/chat/completions}"
+export JUDGE_SERVER_URL="${JUDGE_SERVER_URL:-http://127.0.0.1:${JUDGE_PORT}/v1/models}"
 JUDGE_TP="${JUDGE_TP:-8}"
 JUDGE_GPU_UTIL="${JUDGE_GPU_UTIL:-0.95}"
 JUDGE_DTYPE="${JUDGE_DTYPE:-float16}"

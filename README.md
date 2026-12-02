@@ -38,11 +38,10 @@
 ## Getting Started
 
 ```bash
+cd ATLAS
 conda create -n atlas python=3.10 -y
 conda activate atlas
 pip install -r requirements.txt
-cd ATLAS
-export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
 Download the checkpoint from [ZiyuG/ATLAS](https://huggingface.co/ZiyuG/ATLAS):
@@ -51,7 +50,7 @@ Download the checkpoint from [ZiyuG/ATLAS](https://huggingface.co/ZiyuG/ATLAS):
 hf download ZiyuG/ATLAS --local-dir ./checkpoints/ATLAS
 ```
 
-Download data from [ZiyuG/ATLAS](https://huggingface.co/datasets/ZiyuG/ATLAS):
+Download evaluation data from [ZiyuG/ATLAS](https://huggingface.co/datasets/ZiyuG/ATLAS):
 
 ```bash
 hf download ZiyuG/ATLAS --repo-type dataset --local-dir ./data/eval
@@ -63,14 +62,15 @@ Download the judge from [Qwen/Qwen3-VL-235B-A22B-Instruct](https://huggingface.c
 hf download Qwen/Qwen3-VL-235B-A22B-Instruct --local-dir ./checkpoints/Qwen3-VL-235B-A22B-Instruct
 ```
 
-Run generation, then judge:
+## Evaluation
+
+Run generation across the data, then run the judge:
 
 ```bash
 bash eval.sh ./checkpoints/ATLAS atlas
 JUDGE_MODEL=./checkpoints/Qwen3-VL-235B-A22B-Instruct bash judge.sh
 ```
 
-Metrics are written to `results/<dataset>/<tag>-<dataset>/logs/metrics.json`.
 
 ## Citation
 

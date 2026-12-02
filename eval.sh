@@ -1,9 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 
-# ----------------------------
-# Arguments
-# ----------------------------
 CKPT="${1:-}"
 TAG="${2:-$(basename "${CKPT:-run}")}"
 EXTRA_ARGS=("${@:3}")
@@ -13,73 +10,62 @@ if [[ -z "$CKPT" || ! -d "$CKPT" ]]; then
   echo "Usage: bash $0 <checkpoint-dir> [tag] [extra_args...]" >&2
   exit 1
 fi
+CKPT="$(cd "$CKPT" && pwd)"
 
-# ----------------------------
-# Environment
-# ----------------------------
-source "${ROOT}/env_eval.sh"
 cd "$ROOT"
 
-NUM_GPUS="${NUM_GPUS:-8}"
+if [[ -n "${CUDA_VISIBLE_DEVICES:-}" ]]; then
+  IFS=',' read -r -a GPU_IDS <<< "$CUDA_VISIBLE_DEVICES"
+  NUM_GPUS="${NUM_GPUS:-${#GPU_IDS[@]}}"
+  if (( NUM_GPUS > ${#GPU_IDS[@]} )); then
+    NUM_GPUS="${#GPU_IDS[@]}"
+  fi
+else
+  if [[ -z "${NUM_GPUS:-}" ]] && command -v nvidia-smi >/dev/null 2>&1; then
+    NUM_GPUS="$((nvidia-smi --list-gpus 2>/dev/null || true) | wc -l | xargs)"
+  fi
+  NUM_GPUS="${NUM_GPUS:-8}"
+  if (( NUM_GPUS < 1 )); then
+    NUM_GPUS=1
+  fi
+  GPU_IDS=()
+  for ((i = 0; i < NUM_GPUS; i++)); do
+    GPU_IDS+=("$i")
+  done
+fi
 
-# ----------------------------
-# Dataset configuration
-# ----------------------------
-DATASETS="${DATASETS:-vstar,wemath,art_style,spatial_relation,visual_similarity,counting,visual_correspondence}"
+BATCH_SIZE="${BATCH_SIZE:-1}"
+MIN_PIXELS="${MIN_PIXELS:-200704}"
+MAX_PIXELS="${MAX_PIXELS:-6272000}"
+MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-2048}"
+REPETITION_PENALTY="${REPETITION_PENALTY:-1.05}"
+ATTN_IMPLEMENTATION="${ATTN_IMPLEMENTATION:-sdpa}"
 
-# Mapping of dataset identifiers to their local file paths
+DATASETS="${DATASETS:-vstar,wemath,spatial_relation,visual_similarity,counting,visual_correspondence,forensic_detection,iq_test,jigsaw,multi_view_reasoning}"
+
 declare -A DATASET_PATHS=(
   [vstar]="${ROOT}/data/eval/vstar.parquet"
   [wemath]="${ROOT}/data/eval/wemath.parquet"
-  [art_style]="${ROOT}/data/eval/art_style.parquet"
   [spatial_relation]="${ROOT}/data/eval/spatial_relation.parquet"
   [visual_similarity]="${ROOT}/data/eval/visual_similarity.parquet"
   [counting]="${ROOT}/data/eval/counting.parquet"
   [visual_correspondence]="${ROOT}/data/eval/visual_correspondence.parquet"
+  [forensic_detection]="${ROOT}/data/eval/forensic_detection.parquet"
+  [iq_test]="${ROOT}/data/eval/iq_test.parquet"
+  [jigsaw]="${ROOT}/data/eval/jigsaw.parquet"
+  [multi_view_reasoning]="${ROOT}/data/eval/multi_view_reasoning.parquet"
 )
 
-# ----------------------------
-# Optional subset arguments
-# ----------------------------
-SUBSET_ARGS=()
-[[ "${EVAL_SUBSET_SIZE:-0}" != "0" ]] && SUBSET_ARGS+=(--eval_subset_size "$EVAL_SUBSET_SIZE")
-[[ "${EVAL_SUBSET_SHUFFLE:-0}" == "1" ]] && SUBSET_ARGS+=(--eval_subset_shuffle)
-[[ "${EVAL_DATALOADER_SHUFFLE:-0}" == "1" ]] && SUBSET_ARGS+=(--eval_dataloader_shuffle)
-
-# ----------------------------
-# Cleanup
-# ----------------------------
+PIDS=()
 cleanup() {
-  ray stop --force >/dev/null 2>&1 || true
+  if (( ${#PIDS[@]} > 0 )); then
+    for pid in "${PIDS[@]}"; do
+      kill "$pid" >/dev/null 2>&1 || true
+    done
+  fi
 }
 trap cleanup EXIT
 
-# ----------------------------
-# Ray
-# ----------------------------
-start_ray() {
-  ray stop --force >/dev/null 2>&1 || true
-
-  ray start \
-    --head \
-    --num-gpus "$NUM_GPUS" \
-    --dashboard-host=0.0.0.0 \
-    --dashboard-port="${RAY_DASHBOARD_PORT:-8265}" \
-    >/dev/null 2>&1 \
-    || ray start \
-      --head \
-      --num-gpus "$NUM_GPUS" \
-      --disable-dashboard \
-      >/dev/null 2>&1
-}
-
-stop_ray() {
-  ray stop --force >/dev/null 2>&1 || true
-}
-
-# ----------------------------
-# Eval
-# ----------------------------
 run_dataset() {
   local name="$1"
   local data="${DATASET_PATHS[$name]:-}"
@@ -95,93 +81,83 @@ run_dataset() {
     return
   fi
 
-  if compgen -G "${out}/pred/predictions*.jsonl" >/dev/null; then
+  if [[ "${OVERWRITE:-0}" != "1" ]] && compgen -G "${out}/logs/predictions*.jsonl" >/dev/null; then
     echo "[skip] ${name}: existing predictions"
     return
   fi
 
-  mkdir -p "$out"
+  mkdir -p "${out}/logs"
+  if [[ "${OVERWRITE:-0}" == "1" ]]; then
+    rm -f "${out}/logs"/predictions_rank*.jsonl "${out}/logs"/predictions_rank*.jsonl.tmp
+  fi
 
   echo "[eval] ${name}"
   echo "[eval] data: ${data}"
   echo "[eval] out : ${out}"
 
-  start_ray
+  PIDS=()
+  local ov_args=()
+  [[ "${OVERWRITE:-0}" == "1" ]] && ov_args+=(--overwrite)
 
-  if ! python3 -m openrlhf.cli.eval_ray \
-    --pretrain "$CKPT" \
-    --prompt_data "$data" \
-    --eval_data "$data" \
-    --ckpt_path "$out" \
-    --save_path "$out" \
-    --vllm_num_engines "$NUM_GPUS" \
-    --vllm_tensor_parallel_size 1 \
-    --vllm_gpu_memory_utilization "${VLLM_GPU_MEMORY_UTILIZATION:-0.45}" \
-    --vllm_sync_backend gloo \
-    --vllm_enable_sleep \
-    --train_vlm \
-    --training_mode eval_only \
-    --apply_chat_template \
-    --input_key question \
-    --system_prompt atlas \
-    --prompt_max_len 10000 \
-    --generate_max_len 8192 \
-    --max_samples 100000 \
-    --eval_batch_size_pergpu 64 \
-    --n_samples_per_prompt 1 \
-    --max_epochs 1 \
-    --num_episodes 3 \
-    --micro_rollout_batch_size 1 \
-    --rollout_batch_size 1024 \
-    --advantage_estimator group \
-    --zero_stage 3 \
-    --bf16 \
-    --flash_attn \
-    --gradient_checkpointing \
-    --adam_offload \
-    --actor_num_nodes 0 \
-    --actor_num_gpus_per_node 1 \
-    --ref_num_nodes 0 \
-    --ref_num_gpus_per_node "$NUM_GPUS" \
-    --temperature 0.0 \
-    --val_temperature 0.0 \
-    --top_p 1.0 \
-    --init_kl_coef 0.0 \
-    --actor_learning_rate 10e-7 \
-    --aux_loss_coef 0.05 \
-    --entropy_loss_coef 0.0 \
-    --normalize_reward \
-    --rule_reward none \
-    --data_version none \
-    --buffer_norm 0 \
-    --use_kl_estimator_k3 \
-    --save_steps 5 \
-    --max_ckpt_num 5 \
-    --save_hf_ckpt \
-    --disable_ds_ckpt \
-    --use_wandb null \
-    --wandb_project vlm-rl-eval \
-    --wandb_run_name "$TAG" \
-    --micro_train_batch_size 4 \
-    --train_batch_size 256 \
-    --eval_dataloader_shuffle \
-    "${SUBSET_ARGS[@]}" \
-    "${EXTRA_ARGS[@]}" \
-    >"${out}/eval_error.log" 2>&1; then
+  for ((i = 0; i < NUM_GPUS; i++)); do
+    local gpu="${GPU_IDS[$i]}"
+    if (( i == 0 )); then
+      CUDA_VISIBLE_DEVICES="$gpu" python3 "${ROOT}/eval.py" \
+        --checkpoint "$CKPT" \
+        --data "$data" \
+        --output-dir "$out" \
+        --data-root "$ROOT" \
+        --shard-idx "$i" \
+        --num-shards "$NUM_GPUS" \
+        --batch-size "$BATCH_SIZE" \
+        --min-pixels "$MIN_PIXELS" \
+        --max-pixels "$MAX_PIXELS" \
+        --max-new-tokens "$MAX_NEW_TOKENS" \
+        --repetition-penalty "$REPETITION_PENALTY" \
+        --attn-implementation "$ATTN_IMPLEMENTATION" \
+        "${ov_args[@]}" \
+        "${EXTRA_ARGS[@]}" &
+    else
+      CUDA_VISIBLE_DEVICES="$gpu" python3 "${ROOT}/eval.py" \
+        --checkpoint "$CKPT" \
+        --data "$data" \
+        --output-dir "$out" \
+        --data-root "$ROOT" \
+        --shard-idx "$i" \
+        --num-shards "$NUM_GPUS" \
+        --batch-size "$BATCH_SIZE" \
+        --min-pixels "$MIN_PIXELS" \
+        --max-pixels "$MAX_PIXELS" \
+        --max-new-tokens "$MAX_NEW_TOKENS" \
+        --repetition-penalty "$REPETITION_PENALTY" \
+        --attn-implementation "$ATTN_IMPLEMENTATION" \
+        "${ov_args[@]}" \
+        "${EXTRA_ARGS[@]}" \
+        >"${out}/logs/worker_${i}.log" 2>&1 &
+    fi
+    PIDS+=("$!")
+  done
 
-    echo "[error] ${name} failed. Last 80 lines:" >&2
-    tail -n 80 "${out}/eval_error.log" >&2
+  local failed=0
+  for ((i = 0; i < NUM_GPUS; i++)); do
+    if ! wait "${PIDS[$i]}"; then
+      failed=1
+      if (( i > 0 )) && [[ -f "${out}/logs/worker_${i}.log" ]]; then
+        echo "[error] ${name} worker ${i} failed. Last 40 lines:" >&2
+        tail -n 40 "${out}/logs/worker_${i}.log" >&2
+      fi
+    fi
+  done
+  PIDS=()
+
+  if (( failed != 0 )); then
+    echo "[error] ${name} failed." >&2
     exit 1
   fi
 
-  [[ "${KEEP_EVAL_LOGS:-0}" == "1" ]] || rm -f "${out}/eval_error.log"
-
-  stop_ray
+  rm -f "${out}/logs"/worker_*.log
 }
 
-# ----------------------------
-# Main
-# ----------------------------
 IFS=',' read -r -a SELECTED <<< "$DATASETS"
 
 for dataset in "${SELECTED[@]}"; do
